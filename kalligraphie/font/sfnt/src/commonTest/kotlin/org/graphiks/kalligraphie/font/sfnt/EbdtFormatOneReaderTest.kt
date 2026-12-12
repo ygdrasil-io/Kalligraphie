@@ -20,7 +20,7 @@ class EbdtFormatOneReaderTest {
     @Test
     fun rejectsUnsupportedIndexAndImageFormatsBeforeReturningRouteData() {
         val unsupportedIndex = formatOneTables(indexFormat = 2, imageFormat = 1)
-        val unsupportedImage = formatOneTables(indexFormat = 1, imageFormat = 2)
+        val unsupportedImage = formatOneTables(indexFormat = 1, imageFormat = 17)
 
         assertIs<FontError.UnsupportedRepresentationProfile>(
             error(EbdtFormatOneReader.read(unsupportedIndex.first, unsupportedIndex.second, glyphCount = 1, profile = profile())),

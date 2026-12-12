@@ -122,6 +122,73 @@ class BitmapStrikeSelectionTest {
         assertTrue(face.bitmapStrikes().isEmpty())
     }
 
+    @Test
+    fun decodesRealHintgaspFormat2AndCbdt8BitFormat6WhenAvailableLocally() {
+        val hintgasp = java.io.File("/Volumes/Cache/testskia/skia-custom/resources/fonts/hintgasp.ttf")
+        if (hintgasp.isFile) {
+            val catalog = success(Kalligraphie.embedded(hintgasp.readBytes(), FontSourceProvenance("hintgasp.ttf")))
+            assertTrue(catalog.faces.single().capabilities.bitmap, "hintgasp.ttf (EBLC/EBDT format 2) should advertise bitmap capability")
+            val resolver = success(catalog.openAssetResolver())
+            val req = FontAccessRequirementsSnapshot.renderable(listOf(alphaProfile(9, 1)))
+            val face = success(catalog.resolveFace(catalog.faces.single().id, req))
+            assertEquals(
+                listOf(BitmapStrike(9, 9, 1), BitmapStrike(11, 11, 1), BitmapStrike(13, 13, 1), BitmapStrike(15, 15, 1)),
+                face.bitmapStrikes(),
+            )
+            try {
+                val inst = success(face.instantiate(FontInstanceDescriptor(LayoutUnit(9f))))
+                val glyphA = success(inst.resolveGlyph('A'.code)).glyphId
+                val asset = success(inst.acquireRenderAsset(resolver, FontRenderVariantKey.default, req))
+                try {
+                    val bmp = assertIs<GlyphRepresentation.Bitmap>(success(asset.resolveGlyph(FontGlyphRequest(glyphA)))).bitmap
+                    assertEquals(BitmapStrike(9, 9, 1), bmp.strike)
+                    assertTrue(bmp.width > 0 && bmp.height > 0)
+                    assertTrue(bmp.copyDecodedPixels().any { it != 0.toByte() })
+                } finally {
+                    asset.close()
+                }
+            } finally {
+                resolver.close()
+            }
+        }
+        val cbdtFmt6 = java.io.File("/Volumes/Cache/testskia/skia-custom/resources/fonts/cbdt_fmt6.ttf")
+        if (cbdtFmt6.isFile) {
+            val catalog = success(Kalligraphie.embedded(cbdtFmt6.readBytes(), FontSourceProvenance("cbdt_fmt6.ttf")))
+            assertTrue(catalog.faces.single().capabilities.bitmap, "cbdt_fmt6.ttf (8-bit CBLC/CBDT format 6) should advertise bitmap capability")
+            val resolver = success(catalog.openAssetResolver())
+            val req = FontAccessRequirementsSnapshot.renderable(listOf(alphaProfile(16, 8)))
+            val face = success(catalog.resolveFace(catalog.faces.single().id, req))
+            try {
+                val inst = success(face.instantiate(FontInstanceDescriptor(LayoutUnit(16f))))
+                val asset = success(inst.acquireRenderAsset(resolver, FontRenderVariantKey.default, req))
+                try {
+                    val bmp = assertIs<GlyphRepresentation.Bitmap>(success(asset.resolveGlyph(FontGlyphRequest(GlyphId(0))))).bitmap
+                    assertEquals(BitmapStrike(16, 16, 8), bmp.strike)
+                    assertEquals(BitmapPixelFormat.ALPHA_8, bmp.pixelFormat)
+                    assertTrue(bmp.copyDecodedPixels().any { it != 0.toByte() })
+                } finally {
+                    asset.close()
+                }
+            } finally {
+                resolver.close()
+            }
+        }
+    }
+
+    private fun alphaProfile(ppem: Int, bitDepth: Int): BitmapProfile = BitmapProfile(
+        strike = BitmapStrike(ppem, ppem, bitDepth),
+        acceptedPixelFormats = listOf(BitmapPixelFormat.ALPHA_8),
+        acceptedColorSpaces = listOf(GlyphColorSpace.SRGB),
+        limits = BitmapLimits(
+            maxStrikes = 16, maxIndexSubtables = 32, maxRecordCount = 1024,
+            maxIndexTableBytes = 1_000_000, maxSourceTableBytes = 8_000_000,
+            maxWidth = 256, maxHeight = 256, maxPixels = 65_536,
+            maxCompressedBytes = 2_000_000, maxTotalCompressedBytes = 8_000_000,
+            maxDecodedBytes = 1_048_576, maxTotalDecodedBytes = 16_777_216,
+        ),
+        schemaVersion = 2,
+    )
+
     private fun colourProfile(ppem: Int, selection: BitmapStrikeSelection): BitmapProfile = BitmapProfile(
         strike = BitmapStrike(ppem, ppem, 32),
         acceptedPixelFormats = listOf(BitmapPixelFormat.RGBA_8888),
