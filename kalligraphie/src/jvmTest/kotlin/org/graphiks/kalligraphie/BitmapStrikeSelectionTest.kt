@@ -123,56 +123,113 @@ class BitmapStrikeSelectionTest {
     }
 
     @Test
-    fun decodesRealHintgaspFormat2AndCbdt8BitFormat6WhenAvailableLocally() {
-        val hintgasp = java.io.File("/Volumes/Cache/testskia/skia-custom/resources/fonts/hintgasp.ttf")
-        if (hintgasp.isFile) {
-            val catalog = success(Kalligraphie.embedded(hintgasp.readBytes(), FontSourceProvenance("hintgasp.ttf")))
-            assertTrue(catalog.faces.single().capabilities.bitmap, "hintgasp.ttf (EBLC/EBDT format 2) should advertise bitmap capability")
-            val resolver = success(catalog.openAssetResolver())
-            val req = FontAccessRequirementsSnapshot.renderable(listOf(alphaProfile(9, 1)))
-            val face = success(catalog.resolveFace(catalog.faces.single().id, req))
-            assertEquals(
-                listOf(BitmapStrike(9, 9, 1), BitmapStrike(11, 11, 1), BitmapStrike(13, 13, 1), BitmapStrike(15, 15, 1)),
-                face.bitmapStrikes(),
-            )
+    fun decodesSyntheticEmbeddedFormat2AndCbdt8BitWhenEbdtIsInvalidOrCoexisting() {
+        // Synthetic embedded SFNT carrying a broken EBLC/EBDT (v1.0) alongside a valid 8-bit CBLC/CBDT format 6.
+        // Capabilities must route cleanly to CBLC/CBDT alpha and bitmapStrikes() must list only the valid 8-bit strike.
+        val fontBytes = syntheticAlphaBitmapFont(
+            includeBrokenEbdt = true,
+            includeValidCbdt8Bit = true,
+        )
+        val catalog = success(Kalligraphie.embedded(fontBytes, FontSourceProvenance("broken-ebdt-valid-cbdt8.ttf")))
+        assertTrue(catalog.faces.single().capabilities.bitmap)
+        val req = FontAccessRequirementsSnapshot.renderable(listOf(alphaProfile(16, 8)))
+        val resolver = success(catalog.openAssetResolver())
+        val face = success(catalog.resolveFace(catalog.faces.single().id, req))
+        assertEquals(listOf(BitmapStrike(16, 16, 8)), face.bitmapStrikes())
+        try {
+            val inst = success(face.instantiate(FontInstanceDescriptor(LayoutUnit(16f))))
+            val asset = success(inst.acquireRenderAsset(resolver, FontRenderVariantKey.default, req))
             try {
-                val inst = success(face.instantiate(FontInstanceDescriptor(LayoutUnit(9f))))
-                val glyphA = success(inst.resolveGlyph('A'.code)).glyphId
-                val asset = success(inst.acquireRenderAsset(resolver, FontRenderVariantKey.default, req))
-                try {
-                    val bmp = assertIs<GlyphRepresentation.Bitmap>(success(asset.resolveGlyph(FontGlyphRequest(glyphA)))).bitmap
-                    assertEquals(BitmapStrike(9, 9, 1), bmp.strike)
-                    assertTrue(bmp.width > 0 && bmp.height > 0)
-                    assertTrue(bmp.copyDecodedPixels().any { it != 0.toByte() })
-                } finally {
-                    asset.close()
-                }
+                val bmp = assertIs<GlyphRepresentation.Bitmap>(success(asset.resolveGlyph(FontGlyphRequest(GlyphId(1))))).bitmap
+                assertEquals(BitmapStrike(16, 16, 8), bmp.strike)
+                assertEquals(BitmapPixelFormat.ALPHA_8, bmp.pixelFormat)
+                assertContentEquals(byteArrayOf(0, 128.toByte(), 255.toByte(), 64), bmp.copyDecodedPixels())
             } finally {
-                resolver.close()
+                asset.close()
             }
+        } finally {
+            resolver.close()
         }
-        val cbdtFmt6 = java.io.File("/Volumes/Cache/testskia/skia-custom/resources/fonts/cbdt_fmt6.ttf")
-        if (cbdtFmt6.isFile) {
-            val catalog = success(Kalligraphie.embedded(cbdtFmt6.readBytes(), FontSourceProvenance("cbdt_fmt6.ttf")))
-            assertTrue(catalog.faces.single().capabilities.bitmap, "cbdt_fmt6.ttf (8-bit CBLC/CBDT format 6) should advertise bitmap capability")
-            val resolver = success(catalog.openAssetResolver())
-            val req = FontAccessRequirementsSnapshot.renderable(listOf(alphaProfile(16, 8)))
-            val face = success(catalog.resolveFace(catalog.faces.single().id, req))
-            try {
-                val inst = success(face.instantiate(FontInstanceDescriptor(LayoutUnit(16f))))
-                val asset = success(inst.acquireRenderAsset(resolver, FontRenderVariantKey.default, req))
-                try {
-                    val bmp = assertIs<GlyphRepresentation.Bitmap>(success(asset.resolveGlyph(FontGlyphRequest(GlyphId(0))))).bitmap
-                    assertEquals(BitmapStrike(16, 16, 8), bmp.strike)
-                    assertEquals(BitmapPixelFormat.ALPHA_8, bmp.pixelFormat)
-                    assertTrue(bmp.copyDecodedPixels().any { it != 0.toByte() })
-                } finally {
-                    asset.close()
-                }
-            } finally {
-                resolver.close()
+
+        // Orphan EBLC without EBDT must not advertise strikes in bitmapStrikes().
+        val orphanEblc = syntheticAlphaBitmapFont(includeOrphanEblcOnly = true)
+        val orphanCat = success(Kalligraphie.embedded(orphanEblc, FontSourceProvenance("orphan-eblc.ttf")))
+        val orphanFace = success(orphanCat.resolveFace(orphanCat.faces.single().id, FontAccessRequirementsSnapshot.layoutOnly()))
+        assertTrue(orphanFace.bitmapStrikes().isEmpty())
+    }
+
+    private fun syntheticAlphaBitmapFont(
+        includeBrokenEbdt: Boolean = false,
+        includeValidCbdt8Bit: Boolean = false,
+        includeOrphanEblcOnly: Boolean = false,
+    ): ByteArray {
+        val head = ByteArray(54).also { b -> b[18] = 3; b[19] = 0xE8.toByte() } // upem=1000
+        val maxp = ByteArray(32).also { b -> b[1] = 1; b[5] = 4 } // numGlyphs=4
+        val fam = byteArrayOf(0, 'B'.code.toByte())
+        val sty = byteArrayOf(0, 'R'.code.toByte())
+        val name = ByteArray(34).also { b ->
+            b[3] = 2; b[5] = 30
+            b[7] = 3; b[9] = 1; b[10] = 4; b[11] = 9; b[13] = 1; b[15] = 2; b[17] = 0
+            b[19] = 3; b[21] = 1; b[22] = 4; b[23] = 9; b[25] = 2; b[27] = 2; b[29] = 2
+            fam.copyInto(b, 30); sty.copyInto(b, 32)
+        }
+        val tables = linkedMapOf<String, ByteArray>(
+            "head" to head,
+            "maxp" to maxp,
+            "name" to name,
+            "cmap" to byteArrayOf(0, 0, 0, 0),
+            "hhea" to byteArrayOf(0, 0, 0, 0),
+            "hmtx" to byteArrayOf(0, 0, 0, 0),
+        )
+        if (includeBrokenEbdt) {
+            // Unsupported version 1.0 EBLC/EBDT
+            tables["EBLC"] = byteArrayOf(0, 1, 0, 0, 0, 0, 0, 0)
+            tables["EBDT"] = byteArrayOf(0, 1, 0, 0)
+        }
+        if (includeOrphanEblcOnly) {
+            val eblc = ByteArray(8 + 48).also { t ->
+                t[1] = 2; t[7] = 1 // v2.0, 1 strike
+                t[8 + 44] = 16; t[8 + 45] = 16; t[8 + 46] = 1; t[8 + 47] = 1
             }
+            tables["EBLC"] = eblc
         }
+        if (includeValidCbdt8Bit) {
+            // Valid 8-bit CBLC/CBDT v3.0 format 6 (2x2 glyph 1)
+            val payload = byteArrayOf(2, 2, 0, 2, 4, 0, 0, 5, 0, 128.toByte(), 255.toByte(), 64)
+            val cbdt = ByteArray(4 + payload.size).also { b -> b[1] = 3; payload.copyInto(b, 4) }
+            val subtable = ByteArray(16).also { s ->
+                s[1] = 1; s[3] = 6; s[7] = 4 // idx1, img6, dataOff=4
+                s[15] = payload.size.toByte()
+            }
+            val arrayEntry = byteArrayOf(0, 1, 0, 1, 0, 0, 0, 8)
+            val idxSize = arrayEntry.size + subtable.size
+            val idxOff = 8 + 48
+            val cblc = ByteArray(idxOff + idxSize).also { t ->
+                t[1] = 3; t[7] = 1 // v3.0, 1 strike
+                t[8 + 3] = idxOff.toByte(); t[8 + 7] = idxSize.toByte(); t[8 + 11] = 1
+                t[8 + 41] = 1; t[8 + 43] = 1
+                t[8 + 44] = 16; t[8 + 45] = 16; t[8 + 46] = 8; t[8 + 47] = 1
+                arrayEntry.copyInto(t, idxOff)
+                subtable.copyInto(t, idxOff + arrayEntry.size)
+            }
+            tables["CBLC"] = cblc
+            tables["CBDT"] = cbdt
+        }
+        var off = 12 + tables.size * 16
+        val offs = LinkedHashMap<String, Int>()
+        for ((k, v) in tables) { offs[k] = off; off += (v.size + 3) and 3.inv() }
+        val out = ByteArray(off)
+        out[1] = 1; out[5] = tables.size.toByte()
+        var cur = 12
+        for ((k, v) in tables) {
+            for (i in 0 until 4) out[cur + i] = k[i].code.toByte()
+            val o = offs.getValue(k); val l = v.size
+            out[cur + 8] = (o ushr 24).toByte(); out[cur + 9] = (o ushr 16).toByte(); out[cur + 10] = (o ushr 8).toByte(); out[cur + 11] = o.toByte()
+            out[cur + 12] = (l ushr 24).toByte(); out[cur + 13] = (l ushr 16).toByte(); out[cur + 14] = (l ushr 8).toByte(); out[cur + 15] = l.toByte()
+            v.copyInto(out, o)
+            cur += 16
+        }
+        return out
     }
 
     private fun alphaProfile(ppem: Int, bitDepth: Int): BitmapProfile = BitmapProfile(

@@ -91,7 +91,7 @@ public class EbdtFormatOneData internal constructor(
                 height = record.height,
                 originX = record.bearingX,
                 originY = record.bearingY,
-                metrics = BitmapGlyphMetrics(advanceX = record.advance, advanceY = 0),
+                metrics = BitmapGlyphMetrics(advanceX = record.advance, advanceY = record.advanceY),
                 pixelFormat = BitmapPixelFormat.ALPHA_8,
                 colorSpace = GlyphColorSpace.SRGB,
                 decodedPixels = pixels,
@@ -123,23 +123,40 @@ public object EbdtFormatOneReader {
             isSupportedAlphaVersion(readUInt32(indexTable, 0)) &&
             isSupportedAlphaVersion(readUInt32(dataTable, 0))
 
-    /** Lists valid declared strikes from an `EBLC` header without decoding glyph image payloads. */
-    public fun listStrikes(eblcTable: ByteArray, maxStrikes: Int = MAX_CAPABILITY_STRIKES): List<BitmapStrike> {
-        if (eblcTable.size < EBLC_HEADER_LENGTH || !isSupportedAlphaVersion(readUInt32(eblcTable, 0))) return emptyList()
-        val strikeCount = readUInt32(eblcTable, 4)?.toLong() ?: return emptyList()
+    /** Lists valid horizontal alpha strikes from an `EBLC`/`CBLC` table without copying table bytes. */
+    public fun listStrikesFromSource(
+        sourceBytes: ByteArray,
+        tableOffset: Int,
+        tableLength: Int,
+        allowVersionThree: Boolean = false,
+        maxStrikes: Int = MAX_CAPABILITY_STRIKES,
+    ): List<BitmapStrike> {
+        val end = checkedRangeEnd(tableOffset.toLong(), tableLength.toLong(), sourceBytes.size) ?: return emptyList()
+        if (tableLength < EBLC_HEADER_LENGTH) return emptyList()
+        val version = readUInt32(sourceBytes, tableOffset)
+        if (version != EBLC_VERSION_2 && !(allowVersionThree && version == CBLC_VERSION_3)) return emptyList()
+        val strikeCount = readUInt32(sourceBytes, tableOffset + 4)?.toLong() ?: return emptyList()
         if (strikeCount !in 1L..maxStrikes.toLong()) return emptyList()
-        if (checkedRangeEnd(EBLC_HEADER_LENGTH.toLong(), strikeCount * BITMAP_SIZE_TABLE_LENGTH, eblcTable.size) == null) {
+        if (checkedRangeEnd(tableOffset.toLong() + EBLC_HEADER_LENGTH, strikeCount * BITMAP_SIZE_TABLE_LENGTH, end) == null) {
             return emptyList()
         }
         val out = ArrayList<BitmapStrike>(strikeCount.toInt())
         repeat(strikeCount.toInt()) { index ->
-            when (val parsed = readBitmapSizeTable(eblcTable, EBLC_HEADER_LENGTH + index * BITMAP_SIZE_TABLE_LENGTH)) {
-                is FontOperationResult.Success -> out += parsed.value.strike
+            val recOffset = tableOffset + EBLC_HEADER_LENGTH + index * BITMAP_SIZE_TABLE_LENGTH
+            when (val parsed = readBitmapSizeTable(sourceBytes, recOffset)) {
+                is FontOperationResult.Success -> {
+                    val s = parsed.value
+                    if (hasValidHorizontalAlphaStrike(s)) out += s.strike
+                }
                 else -> return emptyList()
             }
         }
         return out
     }
+
+    /** Lists valid declared horizontal alpha strikes from an `EBLC` header without decoding glyph pixels. */
+    public fun listStrikes(eblcTable: ByteArray, maxStrikes: Int = MAX_CAPABILITY_STRIKES): List<BitmapStrike> =
+        listStrikesFromSource(eblcTable, 0, eblcTable.size, allowVersionThree = false, maxStrikes = maxStrikes)
 
     /**
      * Reports whether every declared strike in an EBLC/EBDT v2.0 pair can use this alpha route.
@@ -173,7 +190,7 @@ public object EbdtFormatOneReader {
                 is FontOperationResult.Success -> parsed.value
                 else -> return false
             }
-            if (!hasSupportedStrikeBitDepth(size) || !isStrikeGlyphRangeWithinFace(size, glyphCount)) {
+            if (!hasValidHorizontalAlphaStrike(size) || !isStrikeGlyphRangeWithinFace(size, glyphCount)) {
                 return false
             }
             if (!seenStrikes.add(size.strike)) return false
@@ -244,6 +261,12 @@ public object EbdtFormatOneReader {
         }
         val size = tables[selectedIndex]
         if (!hasSupportedStrikeBitDepth(size)) return unsupported("Only 1, 2, 4, or 8-bit alpha bitmap data is supported.")
+        if ((size.flags and RESERVED_STRIKE_FLAGS_MASK) != 0) {
+            return invalid("font.eblc.invalid-flags", "EBLC/CBLC strike flags use reserved bits.", "EBLC")
+        }
+        if ((size.flags and HORIZONTAL_STRIKE_FLAG) == 0) {
+            return unsupported("Only horizontally-metric EBDT/CBDT alpha strikes are supported.")
+        }
         if (!isStrikeGlyphRangeWithinFace(size, glyphCount)) {
             return invalid("font.eblc.invalid-glyph-range", "EBLC strike glyph range is outside the face.", "EBLC")
         }
@@ -301,6 +324,11 @@ public object EbdtFormatOneReader {
 
     private fun hasSupportedStrikeBitDepth(size: BitmapSizeTable): Boolean =
         size.strike.bitDepth in SUPPORTED_BIT_DEPTHS
+
+    private fun hasValidHorizontalAlphaStrike(size: BitmapSizeTable): Boolean =
+        hasSupportedStrikeBitDepth(size) &&
+            (size.flags and RESERVED_STRIKE_FLAGS_MASK) == 0 &&
+            (size.flags and HORIZONTAL_STRIKE_FLAG) != 0
 
     private fun isStrikeGlyphRangeWithinFace(size: BitmapSizeTable, glyphCount: Int): Boolean =
         size.startGlyphId in 0 until glyphCount && size.endGlyphId in size.startGlyphId until glyphCount
@@ -370,13 +398,22 @@ public object EbdtFormatOneReader {
                     ?: return invalid("font.eblc.invalid-index-tables-range", "EBLC index format 2 subtable is truncated.", "EBLC")
                 val imageSize = readUInt32(eblc, bodyStart.toInt())?.toLong()
                     ?: return invalid("font.eblc.truncated", "EBLC index format 2 imageSize is truncated.", "EBLC")
-                if (imageSize == 0L) return@repeat
                 val sharedMetricsOffset = bodyStart.toInt() + 4
                 val sharedHeight = eblc[sharedMetricsOffset].toInt() and 0xFF
                 val sharedWidth = eblc[sharedMetricsOffset + 1].toInt() and 0xFF
                 val sharedBearingX = eblc[sharedMetricsOffset + 2].toInt()
                 val sharedBearingY = eblc[sharedMetricsOffset + 3].toInt()
                 val sharedAdvance = eblc[sharedMetricsOffset + 4].toInt() and 0xFF
+                val sharedAdvanceY = eblc[sharedMetricsOffset + 7].toInt() and 0xFF
+                if (imageSize == 0L) {
+                    if (sharedWidth != 0 || sharedHeight != 0) {
+                        return invalid("font.ebdt.invalid-image", "EBDT format 5 has zero imageSize with non-zero dimensions.", "EBDT")
+                    }
+                    return@repeat
+                }
+                if (imageSize > profile.limits.maxCompressedBytes.toLong()) {
+                    return limit(BitmapResourceLimit.COMPRESSED_BYTES, imageSize, profile.limits.maxCompressedBytes, "EBDT")
+                }
                 val validatedDims = validateBitmapMetrics(sharedWidth, sharedHeight, bitDepth, bitAligned = true, payloadBytes = imageSize, profile = profile)
                 val dims = when (validatedDims) {
                     is FontOperationResult.Success -> validatedDims.value
@@ -384,9 +421,6 @@ public object EbdtFormatOneReader {
                     is FontOperationResult.Cancelled -> return validatedDims
                 }
                 repeat(glyphsInSubtable) { glyphOffset ->
-                    if (imageSize > profile.limits.maxCompressedBytes.toLong()) {
-                        return limit(BitmapResourceLimit.COMPRESSED_BYTES, imageSize, profile.limits.maxCompressedBytes, "EBDT")
-                    }
                     if (exceedsCumulativeLimit(budget.compressed, imageSize, profile.limits.maxTotalCompressedBytes)) {
                         return limit(BitmapResourceLimit.TOTAL_COMPRESSED_BYTES, budget.compressed + imageSize, profile.limits.maxTotalCompressedBytes, "EBDT")
                     }
@@ -407,6 +441,7 @@ public object EbdtFormatOneReader {
                             bearingX = sharedBearingX,
                             bearingY = sharedBearingY,
                             advance = sharedAdvance,
+                            advanceY = sharedAdvanceY,
                             bytesPerRow = dims.bytesPerRow,
                             bitAligned = true,
                             packedPixels = ebdt.copyOfRange(dataOffset.toInt(), dataEnd),
@@ -465,6 +500,7 @@ public object EbdtFormatOneReader {
                             bearingX = parsedRecord.bearingX,
                             bearingY = parsedRecord.bearingY,
                             advance = parsedRecord.advance,
+                            advanceY = parsedRecord.advanceY,
                             bytesPerRow = parsedRecord.bytesPerRow,
                             bitAligned = bitAligned,
                             packedPixels = ebdt.copyOfRange(parsedRecord.packedPixelsOffset, dataEnd),
@@ -544,6 +580,7 @@ public object EbdtFormatOneReader {
                 bearingX = data[start + 2].toInt(),
                 bearingY = data[start + 3].toInt(),
                 advance = data[start + 4].toInt() and 0xFF,
+                advanceY = if (isBigMetrics) data[start + 7].toInt() and 0xFF else 0,
                 bytesPerRow = dims.bytesPerRow,
                 packedPixelsOffset = start + metricsLength,
                 decodedByteCount = dims.decodedByteCount,
@@ -577,6 +614,7 @@ public object EbdtFormatOneReader {
         if (bitDepth !in 1..32) {
             return invalid("font.eblc.invalid-strike", "EBLC strike bit depth must be between 1 and 32.", "EBLC")
         }
+        val flags = bytes[offset + 47].toInt() and 0xFF
         return FontOperationResult.Success(
             BitmapSizeTable(
                 indexSubTableArrayOffset = indexSubTableArrayOffset,
@@ -584,6 +622,7 @@ public object EbdtFormatOneReader {
                 numberOfIndexSubTables = numberOfIndexSubTables.toInt(),
                 startGlyphId = startGlyphId,
                 endGlyphId = endGlyphId,
+                flags = flags,
                 strike = BitmapStrike(ppemX, ppemY, bitDepth),
             ),
         )
@@ -625,6 +664,7 @@ private data class BitmapSizeTable(
     val numberOfIndexSubTables: Int,
     val startGlyphId: Int,
     val endGlyphId: Int,
+    val flags: Int,
     val strike: BitmapStrike,
 )
 
@@ -634,6 +674,7 @@ internal data class EbdtFormatOneRecord(
     val bearingX: Int,
     val bearingY: Int,
     val advance: Int,
+    val advanceY: Int,
     val bytesPerRow: Int,
     val bitAligned: Boolean,
     val packedPixels: ByteArray,
@@ -645,10 +686,14 @@ private data class ParsedEbdtFormatOneRecord(
     val bearingX: Int,
     val bearingY: Int,
     val advance: Int,
+    val advanceY: Int,
     val bytesPerRow: Int,
     val packedPixelsOffset: Int,
     val decodedByteCount: Long,
 )
+
+private const val HORIZONTAL_STRIKE_FLAG = 0x01
+private const val RESERVED_STRIKE_FLAGS_MASK = 0xFC
 
 private const val EBLC_HEADER_LENGTH = 8
 private const val EBDT_HEADER_LENGTH = 4

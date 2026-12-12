@@ -321,6 +321,7 @@ class EbdtFormatOneReaderTest {
             bytes[52] = 16
             bytes[53] = 16
             bytes[54] = 1
+            bytes[55] = 1
             bytes.writeUInt16(56, subtableFirstGlyph)
             bytes.writeUInt16(58, subtableLastGlyph)
             bytes.writeUInt32(60, 8u)
@@ -362,6 +363,7 @@ class EbdtFormatOneReaderTest {
             eblc[sizeTableOffset + 44] = (16 + strike).toByte()
             eblc[sizeTableOffset + 45] = (16 + strike).toByte()
             eblc[sizeTableOffset + 46] = 1
+            eblc[sizeTableOffset + 47] = 1
             eblc.writeUInt16(assetOffset, 0)
             eblc.writeUInt16(assetOffset + 2, records - 1)
             eblc.writeUInt32(assetOffset + 4, 8u)

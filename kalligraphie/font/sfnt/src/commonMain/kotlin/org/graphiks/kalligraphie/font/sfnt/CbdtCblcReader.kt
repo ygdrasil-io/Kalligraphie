@@ -106,25 +106,41 @@ public object CbdtCblcReader {
         return isSupportedVersion(cblcVersion) && isSupportedVersion(cbdtVersion)
     }
 
-    /** Lists valid declared strikes from a `CBLC` header without decoding glyph image payloads. */
-    public fun listStrikes(cblcTable: ByteArray, maxStrikes: Int = MAX_CAPABILITY_STRIKES): List<BitmapStrike> {
-        if (cblcTable.size < CBLC_HEADER_LENGTH) return emptyList()
-        val version = readUInt32(cblcTable, 0) ?: return emptyList()
+    /** Lists valid horizontal 32-bit colour strikes from a `CBLC` table without copying table bytes. */
+    public fun listStrikesFromSource(
+        sourceBytes: ByteArray,
+        tableOffset: Int,
+        tableLength: Int,
+        maxStrikes: Int = MAX_CAPABILITY_STRIKES,
+    ): List<BitmapStrike> {
+        val end = checkedRangeEnd(tableOffset.toLong(), tableLength.toLong(), sourceBytes.size) ?: return emptyList()
+        if (tableLength < CBLC_HEADER_LENGTH) return emptyList()
+        val version = readUInt32(sourceBytes, tableOffset) ?: return emptyList()
         if (!isSupportedVersion(version)) return emptyList()
-        val strikeCount = readUInt32(cblcTable, 4)?.toLong() ?: return emptyList()
+        val strikeCount = readUInt32(sourceBytes, tableOffset + 4)?.toLong() ?: return emptyList()
         if (strikeCount !in 1L..maxStrikes.toLong()) return emptyList()
-        if (checkedRangeEnd(CBLC_HEADER_LENGTH.toLong(), strikeCount * BITMAP_SIZE_TABLE_LENGTH, cblcTable.size) == null) {
+        if (checkedRangeEnd(tableOffset.toLong() + CBLC_HEADER_LENGTH, strikeCount * BITMAP_SIZE_TABLE_LENGTH, end) == null) {
             return emptyList()
         }
         val out = ArrayList<BitmapStrike>(strikeCount.toInt())
         repeat(strikeCount.toInt()) { index ->
-            when (val parsed = readCbdtBitmapSizeTable(cblcTable, CBLC_HEADER_LENGTH + index * BITMAP_SIZE_TABLE_LENGTH)) {
-                is FontOperationResult.Success -> out += parsed.value.strike
+            val recOffset = tableOffset + CBLC_HEADER_LENGTH + index * BITMAP_SIZE_TABLE_LENGTH
+            when (val parsed = readCbdtBitmapSizeTable(sourceBytes, recOffset)) {
+                is FontOperationResult.Success -> {
+                    val s = parsed.value
+                    if (s.strike.bitDepth == 32 && hasNoReservedStrikeFlags(s) && isHorizontallyMetricStrike(s)) {
+                        out += s.strike
+                    }
+                }
                 else -> return emptyList()
             }
         }
         return out
     }
+
+    /** Lists valid declared 32-bit colour strikes from a `CBLC` header without decoding glyph pixels. */
+    public fun listStrikes(cblcTable: ByteArray, maxStrikes: Int = MAX_CAPABILITY_STRIKES): List<BitmapStrike> =
+        listStrikesFromSource(cblcTable, 0, cblcTable.size, maxStrikes)
 
     /**
      * Reports whether every declared strike can use this reader's exact colour route.

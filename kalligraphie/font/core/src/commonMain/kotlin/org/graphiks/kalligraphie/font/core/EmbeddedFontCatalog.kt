@@ -92,6 +92,7 @@ public class EmbeddedFontCatalog(
     private val colrV1SupportedFaces: Set<FontFaceId>
     private val svgRouteSupportedFaces: Set<FontFaceId>
     private val bitmapRouteSupportedFaces: Set<FontFaceId>
+    private val cbdtAlphaRouteSupportedFaces: Set<FontFaceId>
     private val cbdtCblcRouteSupportedFaces: Set<FontFaceId>
     private val sbixRouteSupportedFaces: Set<FontFaceId>
     private val resolvedFaces: Map<FontFaceId, TrueTypeFace>
@@ -139,6 +140,9 @@ public class EmbeddedFontCatalog(
         bitmapRouteSupportedFaces = ids.filter { id ->
             supportsEbdtFormatOneRoute(resources.getValue(id), parsedFonts.getValue(id))
         }.toSet()
+        cbdtAlphaRouteSupportedFaces = ids.filter { id ->
+            supportsCbdtAlphaRoute(resources.getValue(id), parsedFonts.getValue(id))
+        }.toSet()
         cbdtCblcRouteSupportedFaces = ids.filter { id ->
             supportsCbdtCblcRoute(resources.getValue(id), parsedFonts.getValue(id))
         }.toSet()
@@ -156,6 +160,7 @@ public class EmbeddedFontCatalog(
                 colrV1Supported = id in colrV1SupportedFaces,
                 svgRouteSupported = id in svgRouteSupportedFaces,
                 bitmapRouteSupported = id in bitmapRouteSupportedFaces,
+                cbdtAlphaRouteSupported = id in cbdtAlphaRouteSupportedFaces,
                 cbdtCblcRouteSupported = id in cbdtCblcRouteSupportedFaces,
                 sbixRouteSupported = id in sbixRouteSupportedFaces,
             )
@@ -170,6 +175,7 @@ public class EmbeddedFontCatalog(
                     outline = id in outlineRouteSupportedFaces,
                     paintGraph = id in paintGraphSupportedFaces || id in colrV1SupportedFaces || id in svgRouteSupportedFaces,
                     bitmap = id in bitmapRouteSupportedFaces ||
+                        id in cbdtAlphaRouteSupportedFaces ||
                         id in cbdtCblcRouteSupportedFaces ||
                         id in sbixRouteSupportedFaces,
                 ),
@@ -242,7 +248,7 @@ public class EmbeddedFontCatalog(
                     (schemaVersion in 2..3 && (faceId in colrV1SupportedFaces || faceId in svgRouteSupportedFaces))
             is org.graphiks.kalligraphie.api.BitmapProfile ->
                 schemaVersion == 2 && when (strike.bitDepth) {
-                    1, 2, 4, 8 -> faceId in bitmapRouteSupportedFaces
+                    1, 2, 4, 8 -> faceId in bitmapRouteSupportedFaces || faceId in cbdtAlphaRouteSupportedFaces
                     32 -> faceId in cbdtCblcRouteSupportedFaces || faceId in sbixRouteSupportedFaces
                     else -> false
                 }
@@ -315,16 +321,19 @@ private fun supportsEbdtFormatOneRoute(
     resource: PreparedFontResource,
     parsedFont: ParsedTrueTypeFont,
 ): Boolean {
-    val eblcRecord = parsedFont.tableRecords["EBLC"]
-    val ebdtRecord = parsedFont.tableRecords["EBDT"]
-    if (eblcRecord != null && ebdtRecord != null) {
-        val ok = resource.preparedFont.withInternalSourceBytes { sourceBytes ->
-            val eblc = slice(sourceBytes, eblcRecord) ?: return@withInternalSourceBytes false
-            val ebdt = slice(sourceBytes, ebdtRecord) ?: return@withInternalSourceBytes false
-            EbdtFormatOneReader.hasStructurallyValidFormatOneTables(eblc, ebdt, parsedFont.metadata.glyphCount)
-        }
-        if (ok) return true
+    val eblcRecord = parsedFont.tableRecords["EBLC"] ?: return false
+    val ebdtRecord = parsedFont.tableRecords["EBDT"] ?: return false
+    return resource.preparedFont.withInternalSourceBytes { sourceBytes ->
+        val eblc = slice(sourceBytes, eblcRecord) ?: return@withInternalSourceBytes false
+        val ebdt = slice(sourceBytes, ebdtRecord) ?: return@withInternalSourceBytes false
+        EbdtFormatOneReader.hasStructurallyValidFormatOneTables(eblc, ebdt, parsedFont.metadata.glyphCount)
     }
+}
+
+private fun supportsCbdtAlphaRoute(
+    resource: PreparedFontResource,
+    parsedFont: ParsedTrueTypeFont,
+): Boolean {
     val cblcRecord = parsedFont.tableRecords["CBLC"] ?: return false
     val cbdtRecord = parsedFont.tableRecords["CBDT"] ?: return false
     return resource.preparedFont.withInternalSourceBytes { sourceBytes ->
@@ -625,6 +634,7 @@ internal class EmbeddedFontAssetResolver(
             colrV1Supported = supportsColrV1(resource, parsedFont),
             svgRouteSupported = supportsSvgOpenTypeRoute(resource, parsedFont),
             bitmapRouteSupported = supportsEbdtFormatOneRoute(resource, parsedFont),
+            cbdtAlphaRouteSupported = supportsCbdtAlphaRoute(resource, parsedFont),
             cbdtCblcRouteSupported = supportsCbdtCblcRoute(resource, parsedFont),
             sbixRouteSupported = supportsSbixRoute(resource, parsedFont),
         ).acquireRenderAsset(
@@ -664,7 +674,7 @@ internal class EmbeddedFontAssetResolver(
                 profile.schemaVersion == 2 &&
                     resources[instance.face]?.let { resource ->
                         when (profile.strike.bitDepth) {
-                            1, 2, 4, 8 -> supportsEbdtFormatOneRoute(resource, parsedFont)
+                            1, 2, 4, 8 -> supportsEbdtFormatOneRoute(resource, parsedFont) || supportsCbdtAlphaRoute(resource, parsedFont)
                             32 -> supportsCbdtCblcRoute(resource, parsedFont) || supportsSbixRoute(resource, parsedFont)
                             else -> false
                         }

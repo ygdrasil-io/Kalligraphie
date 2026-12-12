@@ -89,6 +89,7 @@ internal class TrueTypeFace(
     private val colrV1Supported: Boolean = false,
     private val svgRouteSupported: Boolean,
     private val bitmapRouteSupported: Boolean,
+    private val cbdtAlphaRouteSupported: Boolean = false,
     private val cbdtCblcRouteSupported: Boolean,
     private val sbixRouteSupported: Boolean,
 ) : FontFace {
@@ -200,6 +201,7 @@ internal class TrueTypeFace(
                 colrV1Supported = colrV1Supported,
                 svgRouteSupported = svgRouteSupported,
                 bitmapRouteSupported = bitmapRouteSupported,
+                cbdtAlphaRouteSupported = cbdtAlphaRouteSupported,
                 cbdtCblcRouteSupported = cbdtCblcRouteSupported,
                 sbixRouteSupported = sbixRouteSupported,
             ),
@@ -227,14 +229,25 @@ internal class TrueTypeFace(
     override fun bitmapStrikes(): List<org.graphiks.kalligraphie.api.BitmapStrike> =
         resource.preparedFont.withInternalSourceBytes { sourceBytes ->
             val result = LinkedHashSet<org.graphiks.kalligraphie.api.BitmapStrike>()
-            parsedFont.tableRecords["CBLC"]?.let { rec ->
-                slice(sourceBytes, rec)?.let { result += CbdtCblcReader.listStrikes(it) }
+            if (cbdtCblcRouteSupported) {
+                parsedFont.tableRecords["CBLC"]?.let { rec ->
+                    result += CbdtCblcReader.listStrikesFromSource(sourceBytes, rec.offset.toInt(), rec.length.toInt())
+                }
             }
-            parsedFont.tableRecords["sbix"]?.let { rec ->
-                slice(sourceBytes, rec)?.let { result += SbixReader.listStrikes(it) }
+            if (cbdtAlphaRouteSupported) {
+                parsedFont.tableRecords["CBLC"]?.let { rec ->
+                    result += EbdtFormatOneReader.listStrikesFromSource(sourceBytes, rec.offset.toInt(), rec.length.toInt(), allowVersionThree = true)
+                }
             }
-            parsedFont.tableRecords["EBLC"]?.let { rec ->
-                slice(sourceBytes, rec)?.let { result += EbdtFormatOneReader.listStrikes(it) }
+            if (sbixRouteSupported) {
+                parsedFont.tableRecords["sbix"]?.let { rec ->
+                    result += SbixReader.listStrikesFromSource(sourceBytes, rec.offset.toInt(), rec.length.toInt())
+                }
+            }
+            if (bitmapRouteSupported) {
+                parsedFont.tableRecords["EBLC"]?.let { rec ->
+                    result += EbdtFormatOneReader.listStrikesFromSource(sourceBytes, rec.offset.toInt(), rec.length.toInt(), allowVersionThree = false)
+                }
             }
             result.sortedWith(compareBy({ it.bitDepth }, { it.pixelsPerEmY }, { it.pixelsPerEmX }))
         }
@@ -310,6 +323,7 @@ internal data class TrueTypeFontInstance(
     private val colrV1Supported: Boolean = false,
     private val svgRouteSupported: Boolean,
     private val bitmapRouteSupported: Boolean,
+    private val cbdtAlphaRouteSupported: Boolean = false,
     private val cbdtCblcRouteSupported: Boolean,
     private val sbixRouteSupported: Boolean,
 ) : FontInstance {
@@ -673,7 +687,7 @@ internal data class TrueTypeFontInstance(
             is PaintGraphProfile -> (profile.schemaVersion == 1 && (paintGraphSupported || svgRouteSupported)) ||
                 (profile.schemaVersion in 2..3 && (colrV1Supported || svgRouteSupported))
             is BitmapProfile -> profile.schemaVersion == 2 && when (profile.strike.bitDepth) {
-                1, 2, 4, 8 -> bitmapRouteSupported
+                1, 2, 4, 8 -> bitmapRouteSupported || cbdtAlphaRouteSupported
                 32 -> cbdtCblcRouteSupported || sbixRouteSupported
                 else -> false
             }
@@ -756,20 +770,31 @@ internal data class TrueTypeFontInstance(
         )
     }
 
-    private fun readEbdtFormatOne(profile: BitmapProfile): FontOperationResult<EbdtFormatOneData> {
-        val hasEbdt = parsedFont.tableRecords["EBLC"] != null && parsedFont.tableRecords["EBDT"] != null
-        val indexTag = if (hasEbdt) "EBLC" else "CBLC"
-        val dataTag = if (hasEbdt) "EBDT" else "CBDT"
+    private fun readAlphaBitmapPair(indexTag: String, dataTag: String, profile: BitmapProfile): FontOperationResult<EbdtFormatOneData> {
         val indexRecord = parsedFont.tableRecords[indexTag]
-            ?: return failure(FontError.UnsupportedRepresentationProfile("The font has no EBLC/CBLC table.", FontDiagnosticLocation.FaceId(faceId)))
+            ?: return failure(FontError.UnsupportedRepresentationProfile("The font has no $indexTag table.", FontDiagnosticLocation.FaceId(faceId)))
         val dataRecord = parsedFont.tableRecords[dataTag]
-            ?: return failure(FontError.UnsupportedRepresentationProfile("The font has no EBDT/CBDT table.", FontDiagnosticLocation.FaceId(faceId)))
+            ?: return failure(FontError.UnsupportedRepresentationProfile("The font has no $dataTag table.", FontDiagnosticLocation.FaceId(faceId)))
         val (indexTable, dataTable) = resource.preparedFont.withInternalSourceBytes { sourceBytes ->
             val idx = slice(sourceBytes, indexRecord) ?: return@withInternalSourceBytes null
             val dat = slice(sourceBytes, dataRecord) ?: return@withInternalSourceBytes null
             idx to dat
         } ?: return failure(FontError.InvalidFontData("$indexTag/$dataTag table exceeds embedded source bytes.", FontDiagnosticLocation.Table(indexTag)))
         return EbdtFormatOneReader.read(indexTable, dataTable, parsedFont.metadata.glyphCount, profile)
+    }
+
+    private fun readEbdtFormatOne(profile: BitmapProfile): FontOperationResult<EbdtFormatOneData> = when {
+        bitmapRouteSupported && cbdtAlphaRouteSupported -> {
+            val first = readAlphaBitmapPair("EBLC", "EBDT", profile)
+            if (first is FontOperationResult.Failure && first.error is FontError.UnsupportedRepresentationProfile) {
+                readAlphaBitmapPair("CBLC", "CBDT", profile)
+            } else {
+                first
+            }
+        }
+        bitmapRouteSupported -> readAlphaBitmapPair("EBLC", "EBDT", profile)
+        cbdtAlphaRouteSupported -> readAlphaBitmapPair("CBLC", "CBDT", profile)
+        else -> failure(FontError.UnsupportedRepresentationProfile("The font has no supported alpha bitmap route.", FontDiagnosticLocation.FaceId(faceId)))
     }
 
     private fun readCbdtCblc(profile: BitmapProfile): FontOperationResult<CbdtCblcData> {
