@@ -106,6 +106,26 @@ public object CbdtCblcReader {
         return isSupportedVersion(cblcVersion) && isSupportedVersion(cbdtVersion)
     }
 
+    /** Lists valid declared strikes from a `CBLC` header without decoding glyph image payloads. */
+    public fun listStrikes(cblcTable: ByteArray, maxStrikes: Int = MAX_CAPABILITY_STRIKES): List<BitmapStrike> {
+        if (cblcTable.size < CBLC_HEADER_LENGTH) return emptyList()
+        val version = readUInt32(cblcTable, 0) ?: return emptyList()
+        if (!isSupportedVersion(version)) return emptyList()
+        val strikeCount = readUInt32(cblcTable, 4)?.toLong() ?: return emptyList()
+        if (strikeCount !in 1L..maxStrikes.toLong()) return emptyList()
+        if (checkedRangeEnd(CBLC_HEADER_LENGTH.toLong(), strikeCount * BITMAP_SIZE_TABLE_LENGTH, cblcTable.size) == null) {
+            return emptyList()
+        }
+        val out = ArrayList<BitmapStrike>(strikeCount.toInt())
+        repeat(strikeCount.toInt()) { index ->
+            when (val parsed = readCbdtBitmapSizeTable(cblcTable, CBLC_HEADER_LENGTH + index * BITMAP_SIZE_TABLE_LENGTH)) {
+                is FontOperationResult.Success -> out += parsed.value.strike
+                else -> return emptyList()
+            }
+        }
+        return out
+    }
+
     /**
      * Reports whether every declared strike can use this reader's exact colour route.
      *
@@ -214,19 +234,23 @@ public object CbdtCblcReader {
         checkedRangeEnd(CBLC_HEADER_LENGTH.toLong(), strikeCount * BITMAP_SIZE_TABLE_LENGTH, cblcTable.size)
             ?: return invalid("font.cblc.truncated", "CBLC bitmap size tables are truncated.", "CBLC")
 
-        var selected: CbdtBitmapSizeTable? = null
+        val tables = ArrayList<CbdtBitmapSizeTable>(strikeCount.toInt())
         repeat(strikeCount.toInt()) { index ->
             val table = when (val parsed = readCbdtBitmapSizeTable(cblcTable, CBLC_HEADER_LENGTH + index * BITMAP_SIZE_TABLE_LENGTH)) {
                 is FontOperationResult.Success -> parsed.value
                 is FontOperationResult.Failure -> return parsed
                 is FontOperationResult.Cancelled -> return parsed
             }
-            if (table.strike == profile.strike) {
-                if (selected != null) return invalid("font.cblc.duplicate-strike", "CBLC declares the requested strike more than once.", "CBLC")
-                selected = table
-            }
+            tables += table
         }
-        val size = selected ?: return unsupported("The exact requested bitmap strike is unavailable.")
+        val selectedIndex = selectBitmapStrikeIndex(tables.map { it.strike }, profile.strike, profile.strikeSelection)
+        if (selectedIndex == -2) {
+            return invalid("font.cblc.duplicate-strike", "CBLC declares the requested strike more than once.", "CBLC")
+        }
+        if (selectedIndex < 0) {
+            return unsupported("The exact requested bitmap strike is unavailable.")
+        }
+        val size = tables[selectedIndex]
         if (!hasNoReservedStrikeFlags(size)) {
             return invalid("font.cblc.invalid-flags", "CBLC strike flags use reserved bits.", "CBLC")
         }

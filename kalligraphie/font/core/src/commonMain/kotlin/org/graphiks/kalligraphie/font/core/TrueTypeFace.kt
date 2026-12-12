@@ -224,6 +224,21 @@ internal class TrueTypeFace(
     override fun kerningAdjustment(left: GlyphId, right: GlyphId): FontOperationResult<Int> =
         resource.preparedFont.kerningAdjustment(left, right)
 
+    override fun bitmapStrikes(): List<org.graphiks.kalligraphie.api.BitmapStrike> =
+        resource.preparedFont.withInternalSourceBytes { sourceBytes ->
+            val result = LinkedHashSet<org.graphiks.kalligraphie.api.BitmapStrike>()
+            parsedFont.tableRecords["CBLC"]?.let { rec ->
+                slice(sourceBytes, rec)?.let { result += CbdtCblcReader.listStrikes(it) }
+            }
+            parsedFont.tableRecords["sbix"]?.let { rec ->
+                slice(sourceBytes, rec)?.let { result += SbixReader.listStrikes(it) }
+            }
+            parsedFont.tableRecords["EBLC"]?.let { rec ->
+                slice(sourceBytes, rec)?.let { result += EbdtFormatOneReader.listStrikes(it) }
+            }
+            result.sortedWith(compareBy({ it.bitDepth }, { it.pixelsPerEmY }, { it.pixelsPerEmX }))
+        }
+
     override fun normalize(design: FontVariationCoordinates): FontOperationResult<List<FontAxisCoordinate>> {
         val fvar = when (val fvarResult = readFvarResult()) {
             is FontOperationResult.Success -> fvarResult.value

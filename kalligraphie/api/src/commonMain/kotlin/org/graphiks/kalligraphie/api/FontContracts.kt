@@ -124,6 +124,13 @@ public interface FontFace {
      */
     public fun kerningAdjustment(left: GlyphId, right: GlyphId): FontOperationResult<Int> =
         unsupportedContractOperation("This font face does not support kerning adjustments.")
+
+    /**
+     * Returns the embedded bitmap strikes declared by this face (`CBLC`, `sbix`, `EBLC`), sorted
+     * by bit depth and ppem, without decoding any glyph image data. Returns an empty list when
+     * the face carries no supported bitmap tables.
+     */
+    public fun bitmapStrikes(): List<BitmapStrike> = emptyList()
 }
 
 /** Slant classification declared by a font face. */

@@ -96,6 +96,24 @@ public object EbdtFormatOneReader {
             readUInt32(eblcTable, 0) == EBLC_VERSION_2 &&
             readUInt32(ebdtTable, 0) == EBDT_VERSION_2
 
+    /** Lists valid declared strikes from an `EBLC` header without decoding glyph image payloads. */
+    public fun listStrikes(eblcTable: ByteArray, maxStrikes: Int = MAX_CAPABILITY_STRIKES): List<BitmapStrike> {
+        if (eblcTable.size < EBLC_HEADER_LENGTH || readUInt32(eblcTable, 0) != EBLC_VERSION_2) return emptyList()
+        val strikeCount = readUInt32(eblcTable, 4)?.toLong() ?: return emptyList()
+        if (strikeCount !in 1L..maxStrikes.toLong()) return emptyList()
+        if (checkedRangeEnd(EBLC_HEADER_LENGTH.toLong(), strikeCount * BITMAP_SIZE_TABLE_LENGTH, eblcTable.size) == null) {
+            return emptyList()
+        }
+        val out = ArrayList<BitmapStrike>(strikeCount.toInt())
+        repeat(strikeCount.toInt()) { index ->
+            when (val parsed = readBitmapSizeTable(eblcTable, EBLC_HEADER_LENGTH + index * BITMAP_SIZE_TABLE_LENGTH)) {
+                is FontOperationResult.Success -> out += parsed.value.strike
+                else -> return emptyList()
+            }
+        }
+        return out
+    }
+
     /**
      * Reports whether every declared strike can use this reader's exact format-1 route.
      *

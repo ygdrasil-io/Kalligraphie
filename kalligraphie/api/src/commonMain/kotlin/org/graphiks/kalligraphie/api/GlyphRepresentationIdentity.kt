@@ -65,12 +65,15 @@ public data class GlyphRepresentationProfileKey(
             GlyphRepresentationProfileKey(
                 kind = GlyphRepresentationProfileKind.BITMAP,
                 schemaVersion = profile.schemaVersion,
-                parameters = listOf(
-                    "strike=${profile.strike.pixelsPerEmX},${profile.strike.pixelsPerEmY},${profile.strike.bitDepth}",
-                    "pixels=${profile.acceptedPixelFormats.joinToString(",")}",
-                    "colors=${profile.acceptedColorSpaces.joinToString(",")}",
-                    "limits=${profile.limits.canonicalBitmapLimits()}",
-                ).joinToString(";"),
+                parameters = buildList {
+                    add("strike=${profile.strike.pixelsPerEmX},${profile.strike.pixelsPerEmY},${profile.strike.bitDepth}")
+                    if (profile.strikeSelection != BitmapStrikeSelection.EXACT_ONLY) {
+                        add("selection=${profile.strikeSelection}")
+                    }
+                    add("pixels=${profile.acceptedPixelFormats.joinToString(",")}")
+                    add("colors=${profile.acceptedColorSpaces.joinToString(",")}")
+                    add("limits=${profile.limits.canonicalBitmapLimits()}")
+                }.joinToString(";"),
             )
 
         /** Returns the complete identity of one platform-handle profile. */

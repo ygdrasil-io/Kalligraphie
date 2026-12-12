@@ -103,6 +103,25 @@ public object SbixReader {
     public fun hasSupportedVersionOneHeader(sbixTable: ByteArray): Boolean =
         sbixTable.size >= SBIT_HEADER_BASE_LENGTH && readUInt16(sbixTable, 0)?.toInt() == SBIT_VERSION_ONE
 
+    /** Lists valid declared strikes from an `sbix` header without decoding glyph image payloads. */
+    public fun listStrikes(sbixTable: ByteArray, maxStrikes: Int = MAX_CAPABILITY_STRIKES): List<BitmapStrike> {
+        if (!hasSupportedVersionOneHeader(sbixTable) || !hasSupportedHeaderFlags(sbixTable)) return emptyList()
+        val strikeCount = readUInt32(sbixTable, 4)?.toLong() ?: return emptyList()
+        if (strikeCount !in 1L..maxStrikes.toLong()) return emptyList()
+        if (checkedRangeEnd(SBIT_HEADER_BASE_LENGTH.toLong(), strikeCount * STRIKE_OFFSET_LENGTH.toLong(), sbixTable.size) == null) {
+            return emptyList()
+        }
+        val out = ArrayList<BitmapStrike>(strikeCount.toInt())
+        repeat(strikeCount.toInt()) { index ->
+            val strikeOffset = readUInt32(sbixTable, SBIT_HEADER_BASE_LENGTH + index * STRIKE_OFFSET_LENGTH)?.toLong() ?: return emptyList()
+            if (checkedRangeEnd(strikeOffset, STRIKE_HEADER_BASE_LENGTH.toLong(), sbixTable.size) == null) return emptyList()
+            val ppem = readUInt16(sbixTable, strikeOffset.toInt())?.toInt() ?: return emptyList()
+            if (ppem <= 0) return emptyList()
+            out += BitmapStrike(ppem, ppem, SBIT_BIT_DEPTH)
+        }
+        return out
+    }
+
     /**
      * Reports whether every declared strike can use this reader's exact `'png '` and `'dupe'`
      * route.
@@ -226,8 +245,8 @@ public object SbixReader {
         checkedRangeEnd(SBIT_HEADER_BASE_LENGTH.toLong(), strikeCount * STRIKE_OFFSET_LENGTH, sbixTable.size)
             ?: return invalid("font.sbix.truncated", "sbix strike offsets are truncated.", SBIT_TABLE)
 
-        var selectedOffset: Long? = null
-        var selectedPpem = 0
+        val strikeOffsets = LongArray(strikeCount.toInt())
+        val strikes = ArrayList<BitmapStrike>(strikeCount.toInt())
         repeat(strikeCount.toInt()) { index ->
             val strikeOffset = readUInt32(sbixTable, SBIT_HEADER_BASE_LENGTH + index * STRIKE_OFFSET_LENGTH)?.toLong()
                 ?: return invalid("font.sbix.truncated", "sbix strike offset is truncated.", SBIT_TABLE)
@@ -237,15 +256,18 @@ public object SbixReader {
             val ppem = readUInt16(sbixTable, strikeOffset.toInt())?.toInt()
                 ?: return invalid("font.sbix.truncated", "sbix strike header is truncated.", SBIT_TABLE)
             if (ppem == 0) return invalid("font.sbix.invalid-strike", "sbix strike ppem must be positive.", SBIT_TABLE)
-            if (BitmapStrike(ppem, ppem, SBIT_BIT_DEPTH) == profile.strike) {
-                if (selectedOffset != null) {
-                    return invalid("font.sbix.duplicate-strike", "sbix declares the requested strike more than once.", SBIT_TABLE)
-                }
-                selectedOffset = strikeOffset
-                selectedPpem = ppem
-            }
+            strikeOffsets[index] = strikeOffset
+            strikes += BitmapStrike(ppem, ppem, SBIT_BIT_DEPTH)
         }
-        val strikeOffset = selectedOffset ?: return unsupported("The exact requested bitmap strike is unavailable.")
+        val selectedIndex = selectBitmapStrikeIndex(strikes, profile.strike, profile.strikeSelection)
+        if (selectedIndex == -2) {
+            return invalid("font.sbix.duplicate-strike", "sbix declares the requested strike more than once.", SBIT_TABLE)
+        }
+        if (selectedIndex < 0) {
+            return unsupported("The exact requested bitmap strike is unavailable.")
+        }
+        val strikeOffset = strikeOffsets[selectedIndex]
+        val selectedPpem = strikes[selectedIndex].pixelsPerEmX
         return readStrike(sbixTable, glyphCount, unitsPerEm, advanceDesignUnits, profile, strikeOffset, selectedPpem)
     }
 

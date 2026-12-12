@@ -127,15 +127,32 @@ public enum class BitmapResourceLimit {
     TOTAL_DECODED_BYTES,
 }
 
+/** Policy controlling how a bitmap provider matches [BitmapProfile.strike] against available strikes. */
+public enum class BitmapStrikeSelection {
+    /** Match only the exact requested `pixelsPerEmX`, `pixelsPerEmY`, and `bitDepth` (default). */
+    EXACT_ONLY,
+
+    /**
+     * Match the exact strike when present; otherwise pick the smallest available strike with the
+     * same `bitDepth` whose `ppem >= requested` (for clean downscaling), or the largest available
+     * strike of that `bitDepth` when all strikes are smaller than requested.
+     *
+     * The actually selected strike is always reported on [BitmapGlyphIR.strike] so callers can
+     * scale by `targetSize / bitmap.strike.pixelsPerEmX`.
+     */
+    NEAREST_FOR_SCALING,
+}
+
 /**
- * Exact bitmap-strike and pixel capabilities accepted by a portable consumer.
+ * Bitmap-strike and pixel capabilities accepted by a portable consumer.
  *
- * A provider may select only [strike], never a nearby strike chosen implicitly by device scale or
- * timing. It must reject a table, codec, or bitmap that exceeds [limits] before it returns a
- * certificate. The profile is immutable and contains no renderer, texture, or native object.
+ * By default ([BitmapStrikeSelection.EXACT_ONLY]) a provider selects only [strike], never a nearby
+ * strike. With [BitmapStrikeSelection.NEAREST_FOR_SCALING] it may select the closest strike for
+ * caller-side resampling and reports that exact selected strike on [BitmapGlyphIR.strike]. It must
+ * reject a table, codec, or bitmap that exceeds [limits] before it returns a certificate.
  */
 public class BitmapProfile(
-    /** Exact bitmap strike requested by the consumer. */
+    /** Target bitmap strike requested by the consumer. */
     public val strike: BitmapStrike,
     acceptedPixelFormats: List<BitmapPixelFormat>,
     acceptedColorSpaces: List<GlyphColorSpace>,
@@ -143,6 +160,8 @@ public class BitmapProfile(
     public val limits: BitmapLimits,
     /** Version of the bitmap representation schema accepted by the consumer. */
     override val schemaVersion: Int = 2,
+    /** Strike-matching policy (exact strike only by default). */
+    public val strikeSelection: BitmapStrikeSelection = BitmapStrikeSelection.EXACT_ONLY,
 ) : GlyphRepresentationProfile {
     /** Immutable pixel formats accepted by the consumer. */
     public val acceptedPixelFormats: List<BitmapPixelFormat> = acceptedPixelFormats.immutableListSnapshot()
@@ -163,14 +182,16 @@ public class BitmapProfile(
             acceptedPixelFormats == other.acceptedPixelFormats &&
             acceptedColorSpaces == other.acceptedColorSpaces &&
             limits == other.limits &&
-            schemaVersion == other.schemaVersion
+            schemaVersion == other.schemaVersion &&
+            strikeSelection == other.strikeSelection
 
     override fun hashCode(): Int {
         var result = strike.hashCode()
         result = 31 * result + acceptedPixelFormats.hashCode()
         result = 31 * result + acceptedColorSpaces.hashCode()
         result = 31 * result + limits.hashCode()
-        return 31 * result + schemaVersion
+        result = 31 * result + schemaVersion
+        return 31 * result + strikeSelection.hashCode()
     }
 }
 
