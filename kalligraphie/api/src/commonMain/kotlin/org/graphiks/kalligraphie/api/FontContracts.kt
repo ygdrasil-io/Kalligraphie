@@ -114,6 +114,16 @@ public interface FontFace {
      * proving the face has no `STAT` table.
      */
     public fun stat(): FontOperationResult<StatTable?> = FontOperationResult.Success(null)
+
+    /**
+     * Returns the horizontal kerning adjustment in design units for the glyph pair
+     * `([left], [right])` from the face's `kern` table (format 0), or `0` when the face has no
+     * `kern` table or does not kern the pair.
+     *
+     * Out-of-range glyph identifiers return [FontError.GlyphOutOfRange].
+     */
+    public fun kerningAdjustment(left: GlyphId, right: GlyphId): FontOperationResult<Int> =
+        unsupportedContractOperation("This font face does not support kerning adjustments.")
 }
 
 /** Slant classification declared by a font face. */
@@ -615,6 +625,19 @@ public interface FontRenderAssetHandle {
     public fun close(): FontOperationResult<Unit>
 }
 
+/** Controls automatic optical-size (`opsz`) axis selection during face instantiation. */
+public enum class OpticalSizePolicy {
+    /** Do not inject an `opsz` variation coordinate automatically (default). */
+    NONE,
+
+    /**
+     * When the face declares an `opsz` axis in `fvar` and the caller did not specify `opsz` in
+     * either `variation` or `geometry.normalizedAxes`, select `layoutSize` clamped to the axis
+     * `[minValue, maxValue]` range.
+     */
+    AUTO,
+}
+
 /** Selects the layout size and geometric interpretation for a font instance. */
 public data class FontInstanceDescriptor(
     /** Requested size in layout units. */
@@ -633,6 +656,8 @@ public data class FontInstanceDescriptor(
      * [FontInstanceKey] from omitting that axis.
      */
     public val variation: FontVariationCoordinates? = null,
+    /** Policy controlling automatic `opsz` axis instantiation from [layoutSize]. */
+    public val opticalSizePolicy: OpticalSizePolicy = OpticalSizePolicy.NONE,
 )
 
 /**

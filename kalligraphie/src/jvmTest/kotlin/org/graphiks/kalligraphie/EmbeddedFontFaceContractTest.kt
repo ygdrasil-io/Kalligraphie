@@ -150,6 +150,38 @@ class EmbeddedFontFaceContractTest {
         assertIs<FontOperationResult.Failure>(instance.resolveGlyphs(intArrayOf(0x110000)))
     }
 
+    @Test
+    fun kerningAdjustmentReadsAuditedKernPairsAndRejectsOutOfRangeGlyphs() {
+        val catalog = assertIs<FontOperationResult.Success<FontCatalogSnapshot>>(
+            Kalligraphie.embedded(fixtureBytes(), FontSourceProvenance("Liberation Sans Regular")),
+        ).value
+        val face = assertIs<FontOperationResult.Success<FontFace>>(
+            catalog.resolveFace(catalog.faces.single().id, FontAccessRequirementsSnapshot.layoutOnly()),
+        ).value
+
+        // LiberationSans-Regular.ttf kern table (v0, 908 pairs) kerns ('A' gid 36, 'V' gid 57) by -152 units.
+        val avKern = assertIs<FontOperationResult.Success<Int>>(
+            face.kerningAdjustment(GlyphId(36), GlyphId(57)),
+        ).value
+        assertEquals(-152, avKern)
+
+        // Unkerned pair ('A', 'A') returns 0.
+        val aaKern = assertIs<FontOperationResult.Success<Int>>(
+            face.kerningAdjustment(GlyphId(36), GlyphId(36)),
+        ).value
+        assertEquals(0, aaKern)
+
+        val oobLeft = assertIs<FontOperationResult.Failure>(
+            face.kerningAdjustment(GlyphId(face.metadata.glyphCount), GlyphId(0)),
+        )
+        assertIs<org.graphiks.kalligraphie.api.FontError.GlyphOutOfRange>(oobLeft.error)
+
+        val oobRight = assertIs<FontOperationResult.Failure>(
+            face.kerningAdjustment(GlyphId(0), GlyphId(face.metadata.glyphCount)),
+        )
+        assertIs<org.graphiks.kalligraphie.api.FontError.GlyphOutOfRange>(oobRight.error)
+    }
+
     private fun fixtureBytes(path: String = "/fonts/liberation/LiberationSans-Regular.ttf"): ByteArray =
         checkNotNull(javaClass.getResourceAsStream(path)) {
             "fixture font resource $path is missing"

@@ -32,6 +32,12 @@ public object MvarValueTags {
 
     /** `post.underlineThickness` → `FontMetrics.underlineThickness`. */
     public const val UNDERLINE_SIZE: String = "unds"
+
+    /** `OS/2.yStrikeoutPosition` → `FontMetrics.strikeoutPosition`. */
+    public const val STRIKEOUT_OFFSET: String = "stro"
+
+    /** `OS/2.yStrikeoutSize` → `FontMetrics.strikeoutThickness`. */
+    public const val STRIKEOUT_SIZE: String = "strs"
 }
 
 /**

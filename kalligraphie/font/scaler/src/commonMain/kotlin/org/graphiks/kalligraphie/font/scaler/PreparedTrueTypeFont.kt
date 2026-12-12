@@ -21,6 +21,8 @@ import org.graphiks.kalligraphie.font.scaler.cff.CffReader
 import org.graphiks.kalligraphie.font.scaler.cff.CffTable
 import org.graphiks.kalligraphie.font.sfnt.FontFlavor
 import org.graphiks.kalligraphie.font.sfnt.FvarReader
+import org.graphiks.kalligraphie.font.sfnt.KernReader
+import org.graphiks.kalligraphie.font.sfnt.KernTableData
 import org.graphiks.kalligraphie.font.sfnt.ParsedTrueTypeFont
 import org.graphiks.kalligraphie.font.sfnt.slice
 import org.graphiks.kalligraphie.font.sfnt.variation.HvarData
@@ -119,6 +121,15 @@ public class PreparedTrueTypeFont internal constructor(
 
     private val verticalMetricsResult: FontOperationResult<PreparedVerticalMetricsData> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         VerticalMetricsReader.prepare(sourceBytes, parsedFont)
+    }
+
+    private val kernResult: FontOperationResult<KernTableData> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        val record = parsedFont.tableRecords["kern"] ?: return@lazy FontOperationResult.Success(KernTableData.empty)
+        val table = slice(sourceBytes, record)
+            ?: return@lazy failure(
+                FontError.OutOfBounds("Table kern exceeds source length.", FontDiagnosticLocation.Table("kern")),
+            )
+        KernReader.read(table)
     }
 
     private val cffTableResult: FontOperationResult<CffTable> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -316,6 +327,22 @@ public class PreparedTrueTypeFont internal constructor(
             is FontOperationResult.Failure -> result
             is FontOperationResult.Cancelled -> result
         }
+
+    /** Returns the horizontal format-0 kerning adjustment in design units for `([left], [right])`. */
+    public fun kerningAdjustment(left: GlyphId, right: GlyphId): FontOperationResult<Int> {
+        val glyphCount = parsedFont.metadata.glyphCount
+        if (left.value !in 0 until glyphCount) {
+            return failure(FontError.GlyphOutOfRange(left.value))
+        }
+        if (right.value !in 0 until glyphCount) {
+            return failure(FontError.GlyphOutOfRange(right.value))
+        }
+        return when (val result = kernResult) {
+            is FontOperationResult.Success -> FontOperationResult.Success(result.value.adjustment(left.value, right.value))
+            is FontOperationResult.Failure -> result
+            is FontOperationResult.Cancelled -> result
+        }
+    }
 
     /**
      * Resolves one declared Unicode variation sequence without rescanning the face's `cmap` table.

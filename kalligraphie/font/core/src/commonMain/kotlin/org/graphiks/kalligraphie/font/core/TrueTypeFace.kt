@@ -24,8 +24,10 @@ import org.graphiks.kalligraphie.api.FontMetrics
 import org.graphiks.kalligraphie.api.FontNamedInstance
 import org.graphiks.kalligraphie.api.FontOperationResult
 import org.graphiks.kalligraphie.api.FontVariationAxis
+import org.graphiks.kalligraphie.api.FontVariationCoordinate
 import org.graphiks.kalligraphie.api.FontVariationCoordinates
 import org.graphiks.kalligraphie.api.LayoutUnit
+import org.graphiks.kalligraphie.api.OpticalSizePolicy
 import org.graphiks.kalligraphie.api.OpenTypeFontData
 import org.graphiks.kalligraphie.api.OpenTypeDataCopyEstimate
 import org.graphiks.kalligraphie.api.FontRenderAssetHandle
@@ -103,22 +105,64 @@ internal class TrueTypeFace(
             )
         }
         val variation = descriptor.variation
+        if (variation != null && variation.coordinates.isNotEmpty() && descriptor.geometry.normalizedAxes.isNotEmpty()) {
+            return failure(
+                FontError.FontDataFailure(
+                    code = "font.variation.ambiguous-request",
+                    message = "A design variation and normalized axes cannot be combined.",
+                    location = FontDiagnosticLocation.FaceId(id),
+                ),
+            )
+        }
         val effectiveGeometry: FontGeometryParameters
         val successDiagnostics: List<FontDiagnostic>
-        if (variation != null && variation.coordinates.isNotEmpty()) {
-            if (descriptor.geometry.normalizedAxes.isNotEmpty()) {
-                return failure(
-                    FontError.FontDataFailure(
-                        code = "font.variation.ambiguous-request",
-                        message = "A design variation and normalized axes cannot be combined.",
-                        location = FontDiagnosticLocation.FaceId(id),
-                    ),
-                )
+        val needAutoOpsz = descriptor.opticalSizePolicy == OpticalSizePolicy.AUTO &&
+            variation?.coordinates?.none { it.tag == "opsz" } != false &&
+            descriptor.geometry.normalizedAxes.none { it.tag == "opsz" }
+        val preloadedFvar: FvarData? = if (needAutoOpsz) {
+            when (val fvarResult = readFvarResult()) {
+                is FontOperationResult.Success -> fvarResult.value
+                is FontOperationResult.Failure -> return fvarResult
+                is FontOperationResult.Cancelled -> return fvarResult
             }
-            when (val normalized = normalize(variation)) {
+        } else {
+            null
+        }
+        val autoOpszCoord: FontVariationCoordinate? = preloadedFvar
+            ?.axes
+            ?.firstOrNull { it.tag == "opsz" }
+            ?.let { opszAxis ->
+                FontVariationCoordinate("opsz", descriptor.layoutSize.value.coerceIn(opszAxis.minValue, opszAxis.maxValue))
+            }
+
+        if (variation != null && variation.coordinates.isNotEmpty()) {
+            val effectiveVariation = if (autoOpszCoord != null) {
+                FontVariationCoordinates(variation.coordinates + autoOpszCoord)
+            } else {
+                variation
+            }
+            val normalized = if (preloadedFvar != null) {
+                normalizeWithFvar(preloadedFvar, effectiveVariation)
+            } else {
+                normalize(effectiveVariation)
+            }
+            when (normalized) {
                 is FontOperationResult.Success -> {
                     effectiveGeometry = FontGeometryParameters(
                         normalizedAxes = normalized.value,
+                        syntheticBold = descriptor.geometry.syntheticBold,
+                        syntheticItalic = descriptor.geometry.syntheticItalic,
+                    )
+                    successDiagnostics = normalized.diagnostics
+                }
+                is FontOperationResult.Failure -> return normalized
+                is FontOperationResult.Cancelled -> return normalized
+            }
+        } else if (autoOpszCoord != null && preloadedFvar != null) {
+            when (val normalized = normalizeWithFvar(preloadedFvar, FontVariationCoordinates(listOf(autoOpszCoord)))) {
+                is FontOperationResult.Success -> {
+                    effectiveGeometry = FontGeometryParameters(
+                        normalizedAxes = descriptor.geometry.normalizedAxes + normalized.value,
                         syntheticBold = descriptor.geometry.syntheticBold,
                         syntheticItalic = descriptor.geometry.syntheticItalic,
                     )
@@ -146,7 +190,7 @@ internal class TrueTypeFace(
         return FontOperationResult.Success(
             TrueTypeFontInstance(
                 key = instanceKey(descriptor.layoutSize, effectiveGeometry),
-                descriptor = descriptor.copy(variation = null, geometry = effectiveGeometry),
+                descriptor = descriptor.copy(variation = null, geometry = effectiveGeometry, opticalSizePolicy = OpticalSizePolicy.NONE),
                 resource = resource,
                 faceId = id,
                 generation = generation,
@@ -177,6 +221,9 @@ internal class TrueTypeFace(
             FontNamedInstance(index, instance.subfamilyNameId, instance.postScriptNameId, FontVariationCoordinates(instance.coordinates))
         } ?: emptyList()
 
+    override fun kerningAdjustment(left: GlyphId, right: GlyphId): FontOperationResult<Int> =
+        resource.preparedFont.kerningAdjustment(left, right)
+
     override fun normalize(design: FontVariationCoordinates): FontOperationResult<List<FontAxisCoordinate>> {
         val fvar = when (val fvarResult = readFvarResult()) {
             is FontOperationResult.Success -> fvarResult.value
@@ -190,6 +237,10 @@ internal class TrueTypeFace(
             is FontOperationResult.Failure -> return fvarResult
             is FontOperationResult.Cancelled -> return fvarResult
         }
+        return normalizeWithFvar(fvar, design)
+    }
+
+    private fun normalizeWithFvar(fvar: FvarData, design: FontVariationCoordinates): FontOperationResult<List<FontAxisCoordinate>> {
         val avar = when (val avarResult = readAvarResult(fvar.axes.size)) {
             is FontOperationResult.Success -> avarResult.value
             is FontOperationResult.Failure -> return avarResult
@@ -200,7 +251,7 @@ internal class TrueTypeFace(
 
     private fun readFvarResult(): FontOperationResult<FvarData?> {
         val record = parsedFont.tableRecords["fvar"] ?: return FontOperationResult.Success(null)
-        val table = slice(resource.preparedFont.copySourceBytes(), record)
+        val table = resource.preparedFont.withInternalSourceBytes { slice(it, record) }
             ?: return failure(FontError.InvalidFontData("fvar table exceeds embedded source bytes.", FontDiagnosticLocation.Table("fvar")))
         return when (val result = FvarReader.read(table)) {
             is FontOperationResult.Success -> FontOperationResult.Success(result.value)
@@ -211,7 +262,7 @@ internal class TrueTypeFace(
 
     private fun readAvarResult(axisCount: Int): FontOperationResult<AvarData?> {
         val record = parsedFont.tableRecords["avar"] ?: return FontOperationResult.Success(null)
-        val table = slice(resource.preparedFont.copySourceBytes(), record)
+        val table = resource.preparedFont.withInternalSourceBytes { slice(it, record) }
             ?: return failure(FontError.InvalidFontData("avar table exceeds embedded source bytes.", FontDiagnosticLocation.Table("avar")))
         return when (val result = AvarReader.read(table, axisCount)) {
             is FontOperationResult.Success -> FontOperationResult.Success(result.value)
