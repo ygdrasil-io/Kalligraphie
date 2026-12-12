@@ -97,6 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FontError.CertificateNotInLayout` extends the sealed error surface used by the new font-asset handoff route. Add an arm when recompiling exhaustive Kotlin `when` handlers; existing method and JVM signatures remain available, but an already compiled exhaustive handler can throw `NoWhenBranchMatchedException` if this new member reaches it. Existing calls do not automatically emit this error.
 - Kotlin 2.4.0 → 2.4.10
 - Gradle 9.5.0 → 9.6.1
+- Kotlin 2.4.10 → 2.5.0
+- The published multiplatform modules switch to Kotlin 2.5.0's archive publication format (`kotlin.publicationFormat=KOTLIN_ARCHIVE`): the `js`, `wasmJs` and native targets of every published module now ship inside one XZ-compressed `.kar` archive carried by the root publication instead of one Maven publication per target, so the per-target coordinates (`*-js`, `*-wasm-js`, `*-iosarm64`, `*-iossimulatorarm64`) no longer exist while the `-jvm` and `-android` coordinates are unchanged. Consumers need Kotlin ≥ 2.5.0 to resolve a publication in this format; resolving such publications is already supported on all Kotlin 2.5+ clients.
 - Added blocking pull request policy checks aligned with `CONTRIBUTING.md`.
 - The documentation site now embeds the API reference for the Kalligraphie modules.
 
